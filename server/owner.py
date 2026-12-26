@@ -20,7 +20,7 @@
   requests                          заявки на такую верификацию
   approve НОМЕР|all                 одобрить заявку или все сразу
 """
-import hashlib, http.cookiejar, json, os, pathlib, subprocess, sys, urllib.error, urllib.parse, urllib.request, uuid
+import hashlib, http.cookiejar, json, os, pathlib, subprocess, sys, time, urllib.error, urllib.parse, urllib.request, uuid
 
 HERE = pathlib.Path(__file__).resolve().parent
 BASE = os.environ.get("ADMIN_URL", "http://127.0.0.1:2600")
@@ -44,6 +44,10 @@ def call(path, body=None, ctype="application/json"):
     try:
         out = json.load(web.open(req, timeout=60))
     except urllib.error.HTTPError as e:
+        if e.code == 429 and path == "/api/login":
+            print("Панель просит подождать минуту: слишком много входов подряд...", file=sys.stderr)
+            time.sleep(int(e.headers.get("Retry-After") or 60) + 1)
+            return call(path, body, ctype)
         text = e.read().decode(errors="replace")
         try:
             text = json.loads(text).get("error") or text

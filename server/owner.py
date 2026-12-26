@@ -17,6 +17,8 @@
   bot-users ID_БОТА ЧИСЛО|auto      число пользователей в месяц; auto возвращает настоящий счётчик
   org "НАЗВАНИЕ" ["ОПИСАНИЕ"] [ФАЙЛ] включить верификацию от организации; значок .tgs или .webp
                                     (по умолчанию server/icons/custom.webp, а если его нет, badge.tgs)
+  org-icon [ФАЙЛ]                   одноцветный значок в цвет темы, в том числе у уже проверенных;
+                                    файл белый на прозрачном фоне (по умолчанию server/icons/custom-white.webp)
   requests                          заявки на такую верификацию
   approve НОМЕР|all                 одобрить заявку или все сразу
 """
@@ -141,11 +143,58 @@ def upload(name, info, path):
 VERIFIER_BOT = 1250000013    # встроенный @verifierbot
 
 
-def setup_org(company, description, icon):
+def psql(sql):
+    run = subprocess.run(["docker", "exec", "gramsrv-main-postgres-1", "psql", "-U", "telesrv", "-d", "telesrv_main",
+                          "-v", "ON_ERROR_STOP=1", "-qtA", "-1", "-c", sql], capture_output=True, text=True)
+    if run.returncode:
+        raise RuntimeError(run.stderr.strip())
+    return run.stdout.strip()
+
+
+def verifier():
+    return next((v for v in call("/api/botverification/verifiers")["rows"] or [] if v["BotID"] == str(VERIFIER_BOT)), None)
+
+
+def theme_icon(icon):
+    """Признак text_color говорит приложению красить эмодзи в цвет темы. Админка его не задаёт,
+    а сервер помнит файлы в памяти, поэтому меняем базу, пока он остановлен."""
+    old = verifier()
+    if not old:
+        sys.exit('Сначала включите верификацию: python3 server/owner.py org "НАЗВАНИЕ"')
+    server = "gramsrv-main-server-1"
+    doc = int(icon_document(icon))
+    print("Останавливаю сервер на минуту...", flush=True)
+    subprocess.run(["docker", "stop", server], check=True, capture_output=True)
+    try:
+        marks = psql(f"""
+UPDATE sticker_sets SET text_color = true WHERE short_name = '{icon_name(icon)}';
+UPDATE documents SET attributes = (SELECT jsonb_agg(CASE WHEN x->>'kind' = 'custom_emoji'
+  THEN jsonb_set(x, '{{text_color}}', 'true'::jsonb, true) ELSE x END ORDER BY n)
+  FROM jsonb_array_elements(attributes) WITH ORDINALITY AS t(x, n)) WHERE id = {doc};
+WITH m AS (UPDATE custom_verifications SET icon_document_id = {doc}, version = version + 1, updated_at = now()
+  WHERE verifier_bot_id = {VERIFIER_BOT} RETURNING 1) SELECT count(*) FROM m;""")
+    except RuntimeError as error:
+        sys.exit(f"Не получилось, значок остался прежним: {error}")
+    finally:
+        subprocess.run(["docker", "start", server], check=True, capture_output=True)
+        for _ in range(100):
+            state = subprocess.run(["docker", "inspect", "-f", "{{.State.Health.Status}}", server], capture_output=True, text=True)
+            if state.stdout.strip() == "healthy":
+                break
+            time.sleep(3)
+    grant_verifier(doc, old["CompanyName"], old["DefaultDescription"])
+    print(f"ГОТОВО. Значок теперь в цвет темы, обновлено проверенных: {marks}.\nЗакройте приложение на телефоне и откройте снова.")
+
+
+def icon_name(icon):
+    return "org_" + hashlib.sha256(icon.read_bytes()).hexdigest()[:12]
+
+
+def icon_document(icon):
     if icon.suffix not in (".tgs", ".webp") or not icon.is_file():
         sys.exit(f"Нужен файл .tgs или .webp: {icon}")
     # Имя набора зависит от содержимого: новый значок создаёт новый набор, старый используется повторно.
-    short = "org_" + hashlib.sha256(icon.read_bytes()).hexdigest()[:12]
+    short = icon_name(icon)
 
     def icon_set():
         return next((r for r in call("/api/stickers?kind=emoji")["rows"] or [] if r["ShortName"] == short), None)
@@ -153,11 +202,19 @@ def setup_org(company, description, icon):
     if not pack:
         upload("create-sticker-set", meta(title="Значок организации", short_name=short, kind="emoji", emoji="⭐"), icon)
         pack = icon_set()
-    doc = call(f"/api/stickers/{pack['ID']}/documents")["document_ids"][0]
+    return call(f"/api/stickers/{pack['ID']}/documents")["document_ids"][0]
+
+
+def grant_verifier(doc, company, description):
+    doc = str(doc)
     act("upsert-verification-icon", document_id=doc, name=company, owner_bot_id=0)
-    old = next((v for v in call("/api/botverification/verifiers")["rows"] or [] if v["BotID"] == str(VERIFIER_BOT)), None)
+    old = verifier()
     act("grant-bot-verifier", bot_id=VERIFIER_BOT, icon_document_id=doc, company_name=company,
         default_description=description, can_modify_custom_description=False, version=old["Version"] if old else 0)
+
+
+def setup_org(company, description, icon):
+    grant_verifier(icon_document(icon), company, description)
     print(f"Готово: @verifierbot выдаёт значок от «{company}».\nТеперь напишите ему /verify в приложении.")
 
 
@@ -242,6 +299,8 @@ def main(a):
         custom = HERE / "icons/custom.webp"
         icon = pathlib.Path(a[2]).expanduser() if len(a) > 2 else custom if custom.exists() else HERE / "icons/badge.tgs"
         setup_org(a[0], a[1] if len(a) > 1 else f"Проверено: {a[0]}", icon)
+    elif cmd == "org-icon":
+        theme_icon(pathlib.Path(a[0]).expanduser() if a else HERE / "icons/custom-white.webp")
     elif cmd == "bot-users":
         bot_users(a[0], a[1])
     elif cmd == "requests":

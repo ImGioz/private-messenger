@@ -11,11 +11,12 @@
   premium ТЕЛЕФОН|ID МЕСЯЦЕВ        выдать Premium
   stars ТЕЛЕФОН|ID СКОЛЬКО          выдать звёзды
   bot ТЕЛЕФОН|ID "ИМЯ" USERNAME     создать бота для этого владельца
-  org "НАЗВАНИЕ" ["ОПИСАНИЕ"]       включить верификацию от организации (значок server/icons/badge.tgs)
+  org "НАЗВАНИЕ" ["ОПИСАНИЕ"] [ФАЙЛ] включить верификацию от организации; значок .tgs или .webp
+                                    (по умолчанию server/icons/custom.webp, а если его нет, badge.tgs)
   requests                          заявки на такую верификацию
   approve НОМЕР|all                 одобрить заявку или все сразу
 """
-import http.cookiejar, json, os, pathlib, sys, urllib.error, urllib.parse, urllib.request, uuid
+import hashlib, http.cookiejar, json, os, pathlib, sys, urllib.error, urllib.parse, urllib.request, uuid
 
 HERE = pathlib.Path(__file__).resolve().parent
 BASE = os.environ.get("ADMIN_URL", "http://127.0.0.1:2600")
@@ -83,19 +84,24 @@ def upload(name, info, path):
     b = uuid.uuid4().hex
     body = (f'--{b}\r\nContent-Disposition: form-data; name="metadata"\r\n\r\n{json.dumps(info, ensure_ascii=False)}\r\n'
             f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="{path.name}"\r\n'
-            f'Content-Type: application/x-tgsticker\r\n\r\n').encode() + path.read_bytes() + f"\r\n--{b}--\r\n".encode()
+            f'Content-Type: {"image/webp" if path.suffix == ".webp" else "application/x-tgsticker"}\r\n\r\n').encode() + path.read_bytes() + f"\r\n--{b}--\r\n".encode()
     return call("/api/actions/" + name, body, "multipart/form-data; boundary=" + b)
 
 
-VERIFIER_BOT, ICON_SET = 1250000013, "org_badge"    # встроенный @verifierbot
+VERIFIER_BOT = 1250000013    # встроенный @verifierbot
 
 
-def setup_org(company, description):
+def setup_org(company, description, icon):
+    if icon.suffix not in (".tgs", ".webp") or not icon.is_file():
+        sys.exit(f"Нужен файл .tgs или .webp: {icon}")
+    # Имя набора зависит от содержимого: новый значок создаёт новый набор, старый используется повторно.
+    short = "org_" + hashlib.sha256(icon.read_bytes()).hexdigest()[:12]
+
     def icon_set():
-        return next((r for r in call("/api/stickers?kind=emoji")["rows"] or [] if r["ShortName"] == ICON_SET), None)
+        return next((r for r in call("/api/stickers?kind=emoji")["rows"] or [] if r["ShortName"] == short), None)
     pack = icon_set()
     if not pack:
-        upload("create-sticker-set", meta(title="Значок организации", short_name=ICON_SET, kind="emoji", emoji="⭐"), HERE / "icons/badge.tgs")
+        upload("create-sticker-set", meta(title="Значок организации", short_name=short, kind="emoji", emoji="⭐"), icon)
         pack = icon_set()
     doc = call(f"/api/stickers/{pack['ID']}/documents")["document_ids"][0]
     act("upsert-verification-icon", document_id=doc, name=company, owner_bot_id=0)
@@ -162,7 +168,9 @@ def main(a):
         r = act("create-bot", owner_user_id=user(a[0]), name=a[1], username=a[2])
         print("Бот создан. ID:", (r.get("details") or {}).get("bot_user_id"), "\nТокен можно посмотреть в админ-панели: Bots")
     elif cmd == "org":
-        setup_org(a[0], a[1] if len(a) > 1 else f"Проверено: {a[0]}")
+        custom = HERE / "icons/custom.webp"
+        icon = pathlib.Path(a[2]).expanduser() if len(a) > 2 else custom if custom.exists() else HERE / "icons/badge.tgs"
+        setup_org(a[0], a[1] if len(a) > 1 else f"Проверено: {a[0]}", icon)
     elif cmd == "requests":
         rows = pending()
         for r in rows:

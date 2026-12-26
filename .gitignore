@@ -9,3 +9,4 @@ server/.telegram-api
 ипа.log
 server/icons/custom-white.webp
 bot/.token
+bot/support.db*

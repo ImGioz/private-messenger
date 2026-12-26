@@ -5,3 +5,4 @@ __pycache__/
 server/.docker/
 server/icons/custom.*
 server/official-gifts/
+server/.telegram-api

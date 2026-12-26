@@ -14,8 +14,18 @@ docker run --rm -v "$src:/src:ro" -v "$vol:/data" -v private-messenger-gomod:/go
   -w /src -e CGO_ENABLED=0 "$image" go build -buildvcs=false -o /data/giftfetch ./cmd/giftfetch
 [[ "${1:-}" != build ]] || exit 0
 
+# Общий ключ из исходников Telegram блокирует (API_ID_PUBLISHED_FLOOD), поэтому нужен свой. Он хранится только на этом Mac.
+api="$dir/.telegram-api"
+if ! grep -q '^TG_API_HASH=.' "$api" 2>/dev/null; then
+  echo; echo "Нужен ваш ключ приложения Telegram: https://my.telegram.org -> API development tools"
+  read -r -p "App api_id (цифры): " id; read -r -p "App api_hash (32 символа): " hash
+  id=$(tr -d '[:space:]' <<<"$id"); hash=$(tr -d '[:space:]' <<<"$hash")
+  [[ "$id" =~ ^[0-9]+$ && "$hash" =~ ^[0-9a-fA-F]{32}$ ]] || { echo "Не похоже на ключ: api_id состоит из цифр, api_hash из 32 символов 0-9 и a-f."; exit 1; }
+  (umask 077; printf 'TG_API_ID=%s\nTG_API_HASH=%s\n' "$id" "$hash" > "$api")
+fi
+
 fetch() { docker run --rm "$@"; }
-tool=(-v "$vol:/data" -v "$out:/out" -e SESSION=/data/tg.session "$image" /data/giftfetch)
+tool=(-v "$vol:/data" -v "$out:/out" -e SESSION=/data/tg.session --env-file "$api" "$image" /data/giftfetch)
 logout() {
   echo "Выхожу из вашего аккаунта Telegram..."
   if fetch "${tool[@]}" -logout; then
@@ -28,7 +38,7 @@ trap logout EXIT
 mkdir -p "$out"
 
 echo; echo "Откройте Telegram на телефоне: Настройки -> Устройства -> Подключить устройство, и наведите камеру на код."
-fetch -it "${tool[@]}" -login-qr
+fetch -it "${tool[@]}" -login-qr || { echo "Войти не удалось. Если выше есть API_ID_INVALID, ключ введён с ошибкой: очистите его командой  : > '$api'  и запустите снова."; exit 1; }
 echo; echo "Подарки, у которых есть NFT-версия:"
 fetch -e GIFT_ONLY='?' "${tool[@]}" -out /out | grep -v '^\['
 echo; read -r -p "Какие скачать? Названия через запятую, лучше 1-3: " names

@@ -5,7 +5,7 @@ python3 ios/apply.py ПАПКА_TELEGRAM_IOS ios/server.json
 Каждая замена обязана найтись ровно столько раз, сколько ожидается, иначе скрипт
 останавливается: так обновление исходников не приведёт к тихо недоделанной сборке.
 """
-import base64, ipaddress, json, pathlib, re, sys
+import base64, datetime, ipaddress, json, pathlib, plistlib, re, subprocess, sys, tempfile
 from xml.sax.saxutils import escape
 
 root, cfg = pathlib.Path(sys.argv[1]), json.loads(pathlib.Path(sys.argv[2]).read_text())
@@ -71,6 +71,37 @@ for p in root.glob("Telegram/Telegram-iOS/*.lproj/InfoPlist.strings"):
     raw = p.read_bytes()
     enc = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8"
     p.write_bytes(raw.decode(enc).replace("Telegram", name).encode(enc))
+
+# Домены t.me, Apple Pay, CarPlay и подобные права выданы самому Telegram; личной подписи они недоступны.
+sub(B, r'(name = "TelegramEntitlements",\n    extension = "entitlements",\n    template = "".join\(\[\n).*?(    \]\))', lambda x: x[1] + "        app_groups_fragment,\n" + x[2], 1)
+
+
+def renew_profiles():
+    """Тестовые профили из репозитория истекли 30.10.2026. Продлеваем их и подписываем тем же
+    самоподписанным тестовым сертификатом: Apple ему не доверяет, IPA всё равно переподписывается."""
+    fake = root / "build-system/fake-codesigning"
+
+    def ssl(*args):
+        return subprocess.run(["openssl", *map(str, args)], check=True, capture_output=True).stdout
+
+    with tempfile.TemporaryDirectory() as tmp:
+        pem = pathlib.Path(tmp) / "identity.pem"
+        p12 = ("pkcs12", "-in", fake / "certs/SelfSigned.p12", "-passin", "pass:", "-nodes")
+        try:
+            pem.write_bytes(ssl(*p12, "-legacy"))
+        except subprocess.CalledProcessError:      # LibreSSL не знает -legacy и обходится без него
+            pem.write_bytes(ssl(*p12))
+        for f in sorted((fake / "profiles").glob("*.mobileprovision")):
+            data = plistlib.loads(ssl("smime", "-inform", "der", "-verify", "-noverify", "-in", f))
+            data.pop("DER-Encoded-Profile", None)
+            data["ExpirationDate"] = datetime.datetime(2030, 1, 1)
+            plain = pathlib.Path(tmp) / "profile.plist"
+            plain.write_bytes(plistlib.dumps(data))
+            ssl("smime", "-sign", "-binary", "-nodetach", "-md", "sha256", "-outform", "der",
+                "-signer", pem, "-inkey", pem, "-in", plain, "-out", f)
+
+
+renew_profiles()
 
 icon = root / "Telegram/Telegram-iOS/Telegram.icon"
 (icon / "Assets/Plane.svg").write_text((HERE / "icon-mark.svg").read_text())

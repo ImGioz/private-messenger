@@ -27,11 +27,20 @@ jobs:
           git submodule update --init --recursive --depth 1 --jobs 4
       - name: Подключить к своему серверу
         run: python3 kit/ios/apply.py tg kit/ios/server.json
+      - name: Проверить тестовую подпись
+        working-directory: tg
+        run: |
+          python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
+          security cms -D -i build-system/fake-codesigning/profiles/Telegram.mobileprovision > "$RUNNER_TEMP/p.plist"
+          plutil -extract ExpirationDate raw "$RUNNER_TEMP/p.plist"
+          plutil -extract DeveloperCertificates.0 raw "$RUNNER_TEMP/p.plist" | base64 -d > "$RUNNER_TEMP/c.der"
+          id=$(shasum "$RUNNER_TEMP/c.der" | cut -c1-40 | tr a-f A-F)
+          security find-identity -p codesigning | grep -q "$id" || { echo "::error::Тестовый сертификат не найден"; exit 1; }
+          cp /bin/ls "$RUNNER_TEMP/probe" && codesign --force --sign "$id" "$RUNNER_TEMP/probe" && codesign -dv "$RUNNER_TEMP/probe"
       - name: Собрать
         working-directory: tg
         run: |
           xcodebuild -version; df -h /
-          python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
           python3 -u build-system/Make/Make.py --overrideXcodeVersion build \
             --configurationPath=build-system/private-configuration.json \
             --codesigningInformationPath=build-system/fake-codesigning \

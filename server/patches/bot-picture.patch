@@ -1,0 +1,456 @@
+diff --git a/cmd/telesrv/main.go b/cmd/telesrv/main.go
+index bb5001b..fb5b38c 100644
+--- a/cmd/telesrv/main.go
++++ b/cmd/telesrv/main.go
+@@ -81,6 +81,7 @@ import (
+ 	walletapp "telesrv/internal/app/wallet"
+ 	welcomemessagesapp "telesrv/internal/app/welcomemessages"
+ 	"telesrv/internal/botapi"
++	"telesrv/internal/botmedia"
+ 	"telesrv/internal/botusers"
+ 	"telesrv/internal/branding"
+ 	"telesrv/internal/config"
+@@ -903,6 +904,9 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
+ 	}
+ 	defer pool.Close()
+ 	botusers.Start(ctx, logger, pool)
++	if err := botmedia.Open(ctx, pool); err != nil {
++		logger.Warn("bot description pictures are off", zap.Error(err))
++	}
+ 	// Configuration Center hot reload (docs/configuration-center.md): build the
+ 	// snapshot manager, register the log-level subscriber, and poll Postgres for
+ 	// new revisions so a Hot change takes effect without a restart. Non-secret
+diff --git a/internal/app/bots/botfather.go b/internal/app/bots/botfather.go
+index f4cace2..f69162b 100644
+--- a/internal/app/bots/botfather.go
++++ b/internal/app/bots/botfather.go
+@@ -70,6 +70,7 @@ You can control me by sending these commands:
+ Edit Bots
+ /setname - change a bot's name
+ /setdescription - change bot description
++/setdescriptionpicture - change the photo or GIF above the description
+ /setabouttext - change bot about info
+ /setuserpic - change bot profile photo (not available on this server yet)
+ /setcommands - change the list of commands
+@@ -140,7 +141,7 @@ func (s *Service) OnPrivateMessage(ctx context.Context, botUserID int64, msg dom
+ 	}
+ 	switch botUserID {
+ 	case domain.BotFatherUserID:
+-		go s.respondAsBotFather(userID, msg.Body)
++		go s.respondAsBotFatherMessage(userID, msg)
+ 	case domain.StickersBotUserID:
+ 		go s.respondAsStickers(userID, msg)
+ 	case domain.ChatBotUserID:
+@@ -254,7 +255,7 @@ var botFatherGlobalCommands = map[string]bool{
+ 	botFatherCmdSetName: true, botFatherCmdSetDescription: true, botFatherCmdSetAbout: true,
+ 	botFatherCmdSetCommands: true, botFatherCmdSetInline: true, botFatherCmdSetInlineGeo: true,
+ 	botFatherCmdSetInlineFB: true, botFatherCmdSetJoinGroups: true, botFatherCmdSetPrivacy: true,
+-	botFatherCmdSetUserPic: true, botFatherCmdDeleteBot: true,
++	botFatherCmdSetUserPic: true, botFatherCmdDeleteBot: true, botFatherCmdSetDescriptionPicture: true,
+ 	botFatherCmdSetLogin: true, botFatherCmdLoginInfo: true, botFatherCmdResetLogin: true,
+ }
+ 
+@@ -305,20 +306,21 @@ func (s *Service) handleBotFather(ctx context.Context, userID int64, text string
+ 
+ // pickerCommands is the set of "choose a bot first" commands (after the choose step, dispatch by command).
+ var pickerPrompts = map[string]string{
+-	botFatherCmdToken:          "Choose a bot to get Bot API access token.",
+-	botFatherCmdRevoke:         "Choose a bot to revoke the token of. Send the bot's username:",
+-	botFatherCmdSetName:        "Choose a bot to change name.",
+-	botFatherCmdSetDescription: "Choose a bot to change description.",
+-	botFatherCmdSetAbout:       "Choose a bot to change the about section.",
+-	botFatherCmdSetCommands:    "Choose a bot to change the list of commands.",
+-	botFatherCmdSetInline:      "Choose a bot to change inline queries status.",
+-	botFatherCmdSetInlineGeo:   "Choose a bot to change inline location request settings.",
+-	botFatherCmdSetJoinGroups:  "Choose a bot to change group membership settings.",
+-	botFatherCmdSetPrivacy:     "Choose a bot to change group messages settings.",
+-	botFatherCmdDeleteBot:      "Choose a bot to delete. Send the bot's username:",
+-	botFatherCmdSetLogin:       "Choose a bot to configure Telegram Login for. Send the bot's username:",
+-	botFatherCmdLoginInfo:      "Choose a bot whose Telegram Login configuration you want to inspect:",
+-	botFatherCmdResetLogin:     "Choose a bot whose OIDC Client Secret you want to rotate:",
++	botFatherCmdToken:                 "Choose a bot to get Bot API access token.",
++	botFatherCmdRevoke:                "Choose a bot to revoke the token of. Send the bot's username:",
++	botFatherCmdSetName:               "Choose a bot to change name.",
++	botFatherCmdSetDescription:        "Choose a bot to change description.",
++	botFatherCmdSetAbout:              "Choose a bot to change the about section.",
++	botFatherCmdSetDescriptionPicture: "Choose a bot to change the description picture.",
++	botFatherCmdSetCommands:           "Choose a bot to change the list of commands.",
++	botFatherCmdSetInline:             "Choose a bot to change inline queries status.",
++	botFatherCmdSetInlineGeo:          "Choose a bot to change inline location request settings.",
++	botFatherCmdSetJoinGroups:         "Choose a bot to change group membership settings.",
++	botFatherCmdSetPrivacy:            "Choose a bot to change group messages settings.",
++	botFatherCmdDeleteBot:             "Choose a bot to delete. Send the bot's username:",
++	botFatherCmdSetLogin:              "Choose a bot to configure Telegram Login for. Send the bot's username:",
++	botFatherCmdLoginInfo:             "Choose a bot whose Telegram Login configuration you want to inspect:",
++	botFatherCmdResetLogin:            "Choose a bot whose OIDC Client Secret you want to rotate:",
+ }
+ 
+ // startBotPicker lists the owner's bots and enters the choose step (shared by all commands that first require
+@@ -491,7 +493,7 @@ func (s *Service) handleBotFatherCommand(ctx context.Context, userID int64, cmd
+ 		botFatherCmdSetCommands, botFatherCmdSetInline, botFatherCmdSetInlineGeo,
+ 		botFatherCmdSetJoinGroups, botFatherCmdSetPrivacy,
+ 		botFatherCmdSetLogin, botFatherCmdLoginInfo, botFatherCmdResetLogin,
+-		botFatherCmdServerless:
++		botFatherCmdServerless, botFatherCmdSetDescriptionPicture:
+ 		return s.startBotPicker(ctx, userID, cmd)
+ 	case "confirm":
+ 		return s.handleBotFatherConfirmCommand(ctx, userID)
+@@ -513,6 +515,8 @@ func valuePrompt(cmd, username string) string {
+ 		return "OK. Send me the new name for your bot."
+ 	case botFatherCmdSetDescription:
+ 		return "OK. Send me the new description for the bot. People will see this description when they open a chat with your bot, in a block titled 'What can this bot do?'."
++	case botFatherCmdSetDescriptionPicture:
++		return botFatherPicturePrompt
+ 	case botFatherCmdSetAbout:
+ 		return "OK. Send me the new 'About' text. People will see this text on the bot's profile page and it will be sent together with a link to your bot when they share it with someone."
+ 	case botFatherCmdSetCommands:
+@@ -726,7 +730,7 @@ func (s *Service) applyBotChoice(ctx context.Context, state domain.BotChatState,
+ 		}
+ 		head := fmt.Sprintf("Telegram Login is now enabled for @%s.\nClient ID: %s\nSave this Client Secret; it will only be shown once:\n", chosen.Username, credentials.Client.ClientID)
+ 		return tokenReply(head, credentials.Secret, "\n\n"+prompt)
+-	case botFatherCmdSetName, botFatherCmdSetDescription, botFatherCmdSetAbout,
++	case botFatherCmdSetName, botFatherCmdSetDescription, botFatherCmdSetAbout, botFatherCmdSetDescriptionPicture,
+ 		botFatherCmdSetCommands, botFatherCmdSetInline, botFatherCmdSetInlineGeo,
+ 		botFatherCmdSetJoinGroups, botFatherCmdSetPrivacy:
+ 		// After selecting a bot, enter the value step and stash the target bot in Draft.
+@@ -872,6 +876,11 @@ func (s *Service) handleSetValue(ctx context.Context, state domain.BotChatState,
+ 		err   error
+ 	)
+ 	switch state.Command {
++	case botFatherCmdSetDescriptionPicture:
++		if text == "/empty" {
++			return s.applyDescriptionPicture(ctx, state, nil)
++		}
++		return botReply{Text: botFatherPicturePrompt}
+ 	case botFatherCmdSetName:
+ 		_, err = s.SetBotInfo(ctx, botID, domain.BotInfoUpdate{SetName: true, Name: text})
+ 		reply = okReply(err, "Success! Name updated. /help", "Sorry, that name is invalid. Please try a different one.")
+diff --git a/internal/app/bots/botfather_picture.go b/internal/app/bots/botfather_picture.go
+new file mode 100644
+index 0000000..7dcf018
+--- /dev/null
++++ b/internal/app/bots/botfather_picture.go
+@@ -0,0 +1,78 @@
++package bots
++
++import (
++	"context"
++	"strconv"
++	"time"
++
++	"go.uber.org/zap"
++
++	"telesrv/internal/botmedia"
++	"telesrv/internal/domain"
++)
++
++const botFatherCmdSetDescriptionPicture = "setdescriptionpicture"
++
++const botFatherPicturePrompt = "OK. Send me a photo or a GIF. People will see it above the description, in the block 'What can this bot do?'. Recommended size: 640x360. Send /empty to remove the current picture."
++
++// respondAsBotFatherMessage handles the only step that needs the attachment and
++// passes everything else to the text dialogue.
++func (s *Service) respondAsBotFatherMessage(userID int64, msg domain.Message) {
++	if msg.Media != nil && !msg.Media.IsZero() && s.respondWithDescriptionPicture(userID, msg.Media) {
++		return
++	}
++	s.respondAsBotFather(userID, msg.Body)
++}
++
++func (s *Service) respondWithDescriptionPicture(userID int64, media *domain.MessageMedia) bool {
++	mu := s.serviceBotReplyLock(domain.BotFatherUserID, userID)
++	mu.Lock()
++	defer mu.Unlock()
++
++	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
++	defer cancel()
++	state, found, err := s.bots.GetBotChatState(ctx, domain.BotFatherUserID, userID)
++	if err != nil || !found || state.Command != botFatherCmdSetDescriptionPicture || state.Step != botFatherStepValue {
++		return false
++	}
++	s.sendServiceBotReply(ctx, domain.BotFatherUserID, userID, s.applyDescriptionPicture(ctx, state, media))
++	return true
++}
++
++// applyDescriptionPicture stores the picture, or removes it when media is nil.
++func (s *Service) applyDescriptionPicture(ctx context.Context, state domain.BotChatState, media *domain.MessageMedia) botReply {
++	botID, _ := strconv.ParseInt(state.Draft[botFatherDraftBotID], 10, 64)
++	owns, err := s.OwnsBot(ctx, state.UserID, botID)
++	if err != nil {
++		s.log.Error("botfather: owns bot", zap.Int64("bot_user_id", botID), zap.Error(err))
++		return internalReply()
++	}
++	if !owns {
++		s.clearState(ctx, state.UserID)
++		return botReply{Text: "That bot is no longer available."}
++	}
++	if media != nil && !botmedia.Supported(media) {
++		return botReply{Text: "Sorry, I need a photo or a GIF (MP4). Send it as a photo or a GIF, not as a file, or /cancel."}
++	}
++	if err := botmedia.Set(ctx, botID, media); err != nil {
++		s.log.Error("botfather: save description picture", zap.Int64("bot_user_id", botID), zap.Error(err))
++		return internalReply()
++	}
++	// Rewriting the same description bumps bot_info_version and drops the caches,
++	// so clients fetch the profile again.
++	_, _, description, err := s.GetBotInfo(ctx, botID)
++	if err == nil {
++		_, err = s.SetBotInfo(ctx, botID, domain.BotInfoUpdate{SetDescription: true, Description: description})
++	}
++	if err != nil {
++		s.log.Warn("botfather: refresh bot info", zap.Int64("bot_user_id", botID), zap.Error(err))
++	}
++	s.clearState(ctx, state.UserID)
++	if media == nil {
++		return botReply{Text: "Success! Description picture removed. /help"}
++	}
++	if description == "" {
++		return botReply{Text: "Success! Description picture updated. Now add a text with /setdescription: without it some apps hide the whole block."}
++	}
++	return botReply{Text: "Success! Description picture updated. /help"}
++}
+diff --git a/internal/app/bots/botfather_picture_test.go b/internal/app/bots/botfather_picture_test.go
+new file mode 100644
+index 0000000..f88117c
+--- /dev/null
++++ b/internal/app/bots/botfather_picture_test.go
+@@ -0,0 +1,53 @@
++package bots
++
++import (
++	"context"
++	"strings"
++	"testing"
++
++	"telesrv/internal/botmedia"
++	"telesrv/internal/domain"
++)
++
++func TestBotFatherDescriptionPicture(t *testing.T) {
++	ctx := context.Background()
++	svc, users, _, messages := newTestService(t)
++	owner := newOwner(t, users, "15550009001")
++	bot, _, err := svc.CreateBot(ctx, owner.ID, "Picture", "picture_test_bot")
++	if err != nil {
++		t.Fatal(err)
++	}
++	photo := &domain.MessageMedia{Kind: domain.MessageMediaKindPhoto, Photo: &domain.Photo{ID: 7, AccessHash: 8}}
++
++	if svc.respondWithDescriptionPicture(owner.ID, photo) {
++		t.Fatal("a photo outside the command must be ignored")
++	}
++	if got := sendToBotFather(t, svc, messages, owner, "/setdescriptionpicture"); !strings.Contains(got, "Choose a bot") {
++		t.Fatalf("picker = %q", got)
++	}
++	if got := sendToBotFather(t, svc, messages, owner, "@picture_test_bot"); got != botFatherPicturePrompt {
++		t.Fatalf("prompt = %q", got)
++	}
++	if got := sendToBotFather(t, svc, messages, owner, "just text"); got != botFatherPicturePrompt {
++		t.Fatalf("text instead of a picture = %q", got)
++	}
++	svc.respondWithDescriptionPicture(owner.ID, &domain.MessageMedia{Kind: domain.MessageMediaKindDocument, Document: &domain.Document{ID: 1, MimeType: "application/pdf"}})
++	if _, ok := botmedia.Get(bot.ID); ok {
++		t.Fatal("a pdf must be refused")
++	}
++	if !svc.respondWithDescriptionPicture(owner.ID, photo) {
++		t.Fatal("photo was not handled")
++	}
++	if got, ok := botmedia.Get(bot.ID); !ok || got.Photo == nil || got.Photo.ID != 7 {
++		t.Fatalf("stored = %+v, %v", got, ok)
++	}
++
++	sendToBotFather(t, svc, messages, owner, "/setdescriptionpicture")
++	sendToBotFather(t, svc, messages, owner, "@picture_test_bot")
++	if got := sendToBotFather(t, svc, messages, owner, "/empty"); !strings.Contains(got, "removed") {
++		t.Fatalf("remove = %q", got)
++	}
++	if _, ok := botmedia.Get(bot.ID); ok {
++		t.Fatal("picture was not removed")
++	}
++}
+diff --git a/internal/botmedia/botmedia.go b/internal/botmedia/botmedia.go
+new file mode 100644
+index 0000000..a9839d4
+--- /dev/null
++++ b/internal/botmedia/botmedia.go
+@@ -0,0 +1,115 @@
++// Package botmedia keeps the photo or GIF shown above a bot's description in
++// the "What can this bot do?" block of an empty chat.
++package botmedia
++
++import (
++	"context"
++	"encoding/json"
++	"fmt"
++	"sync"
++
++	"github.com/jackc/pgx/v5/pgxpool"
++
++	"telesrv/internal/domain"
++)
++
++const createSQL = `CREATE TABLE IF NOT EXISTS private_bot_description_media (
++	bot_user_id bigint PRIMARY KEY,
++	media jsonb NOT NULL
++)`
++
++var (
++	mu    sync.RWMutex
++	db    *pgxpool.Pool
++	items = map[int64]domain.MessageMedia{}
++)
++
++// Open creates the table and loads every stored picture.
++func Open(ctx context.Context, pool *pgxpool.Pool) error {
++	if _, err := pool.Exec(ctx, createSQL); err != nil {
++		return fmt.Errorf("create bot description media table: %w", err)
++	}
++	rows, err := pool.Query(ctx, `SELECT bot_user_id, media FROM private_bot_description_media`)
++	if err != nil {
++		return fmt.Errorf("load bot description media: %w", err)
++	}
++	defer rows.Close()
++	loaded := map[int64]domain.MessageMedia{}
++	for rows.Next() {
++		var id int64
++		var raw []byte
++		if err := rows.Scan(&id, &raw); err != nil {
++			return fmt.Errorf("scan bot description media: %w", err)
++		}
++		var media domain.MessageMedia
++		if err := json.Unmarshal(raw, &media); err != nil {
++			return fmt.Errorf("decode bot description media %d: %w", id, err)
++		}
++		loaded[id] = media
++	}
++	if err := rows.Err(); err != nil {
++		return fmt.Errorf("load bot description media: %w", err)
++	}
++	mu.Lock()
++	db, items = pool, loaded
++	mu.Unlock()
++	return nil
++}
++
++// Get returns the picture of a bot. Exactly one of Photo and Document is set.
++func Get(botUserID int64) (domain.MessageMedia, bool) {
++	mu.RLock()
++	defer mu.RUnlock()
++	media, ok := items[botUserID]
++	return media, ok
++}
++
++// Supported reports whether media is a photo or an MP4 video/GIF.
++func Supported(media *domain.MessageMedia) bool {
++	switch {
++	case media == nil:
++		return false
++	case media.Kind == domain.MessageMediaKindPhoto:
++		return media.Photo != nil
++	case media.Kind == domain.MessageMediaKindDocument:
++		return media.Document != nil && media.Document.MimeType == "video/mp4"
++	default:
++		return false
++	}
++}
++
++// Set stores the picture; nil removes it.
++func Set(ctx context.Context, botUserID int64, media *domain.MessageMedia) error {
++	mu.Lock()
++	defer mu.Unlock()
++	if media == nil {
++		if db != nil {
++			if _, err := db.Exec(ctx, `DELETE FROM private_bot_description_media WHERE bot_user_id = $1`, botUserID); err != nil {
++				return fmt.Errorf("delete bot description media: %w", err)
++			}
++		}
++		delete(items, botUserID)
++		return nil
++	}
++	if !Supported(media) {
++		return fmt.Errorf("unsupported bot description media kind %q", media.Kind)
++	}
++	kept := domain.MessageMedia{Kind: media.Kind}
++	if media.Kind == domain.MessageMediaKindPhoto {
++		kept.Photo = media.Photo
++	} else {
++		kept.Document = media.Document
++	}
++	if db != nil {
++		raw, err := json.Marshal(kept)
++		if err != nil {
++			return fmt.Errorf("encode bot description media: %w", err)
++		}
++		if _, err := db.Exec(ctx, `INSERT INTO private_bot_description_media (bot_user_id, media) VALUES ($1, $2::jsonb)
++ON CONFLICT (bot_user_id) DO UPDATE SET media = EXCLUDED.media`, botUserID, string(raw)); err != nil {
++			return fmt.Errorf("save bot description media: %w", err)
++		}
++	}
++	items[botUserID] = kept
++	return nil
++}
+diff --git a/internal/rpc/bot_description_media_test.go b/internal/rpc/bot_description_media_test.go
+new file mode 100644
+index 0000000..3552bb5
+--- /dev/null
++++ b/internal/rpc/bot_description_media_test.go
+@@ -0,0 +1,32 @@
++package rpc
++
++import (
++	"context"
++	"testing"
++
++	"telesrv/internal/botmedia"
++	"telesrv/internal/domain"
++)
++
++func TestTgBotInfoCarriesDescriptionPicture(t *testing.T) {
++	ctx := context.Background()
++	const photoBot, gifBot, plainBot = 9001, 9002, 9003
++	if err := botmedia.Set(ctx, photoBot, &domain.MessageMedia{Kind: domain.MessageMediaKindPhoto, Photo: &domain.Photo{ID: 7}}); err != nil {
++		t.Fatal(err)
++	}
++	if err := botmedia.Set(ctx, gifBot, &domain.MessageMedia{Kind: domain.MessageMediaKindDocument, Document: &domain.Document{ID: 8, MimeType: "video/mp4"}}); err != nil {
++		t.Fatal(err)
++	}
++	info := tgBotInfoFromProfile(photoBot, domain.BotProfile{BotUserID: photoBot}, true)
++	if _, ok := info.GetDescriptionPhoto(); !ok {
++		t.Fatal("no photo")
++	}
++	info = tgBotInfoFromProfile(gifBot, domain.BotProfile{BotUserID: gifBot}, true)
++	if _, ok := info.GetDescriptionDocument(); !ok {
++		t.Fatal("no gif")
++	}
++	info = tgBotInfoFromProfile(plainBot, domain.BotProfile{BotUserID: plainBot}, true)
++	if _, ok := info.GetDescriptionPhoto(); ok {
++		t.Fatal("unexpected photo")
++	}
++}
+diff --git a/internal/rpc/users.go b/internal/rpc/users.go
+index 9580cb9..68f858e 100644
+--- a/internal/rpc/users.go
++++ b/internal/rpc/users.go
+@@ -10,6 +10,7 @@ import (
+ 
+ 	"github.com/iamxvbaba/td/tlprofile"
+ 	"telesrv/internal/app/users"
++	"telesrv/internal/botmedia"
+ 	"telesrv/internal/compat/tdesktop"
+ 	"telesrv/internal/domain"
+ )
+@@ -1179,6 +1180,14 @@ func tgBotInfoFromProfile(userID int64, profile domain.BotProfile, found bool) t
+ 	if profile.Description != "" {
+ 		info.SetDescription(profile.Description)
+ 	}
++	if media, ok := botmedia.Get(userID); ok {
++		switch {
++		case media.Photo != nil:
++			info.SetDescriptionPhoto(tgPhoto(*media.Photo))
++		case media.Document != nil:
++			info.SetDescriptionDocument(tgDocument(*media.Document))
++		}
++	}
+ 	if len(profile.Commands) > 0 {
+ 		cmds := make([]tg.BotCommand, 0, len(profile.Commands))
+ 		for _, c := range profile.Commands {

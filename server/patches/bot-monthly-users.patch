@@ -1,0 +1,148 @@
+diff --git a/cmd/telesrv/main.go b/cmd/telesrv/main.go
+index d7112d5..bb5001b 100644
+--- a/cmd/telesrv/main.go
++++ b/cmd/telesrv/main.go
+@@ -81,6 +81,7 @@ import (
+ 	walletapp "telesrv/internal/app/wallet"
+ 	welcomemessagesapp "telesrv/internal/app/welcomemessages"
+ 	"telesrv/internal/botapi"
++	"telesrv/internal/botusers"
+ 	"telesrv/internal/branding"
+ 	"telesrv/internal/config"
+ 	"telesrv/internal/customfragment"
+@@ -901,6 +902,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
+ 		return fmt.Errorf("connect postgres: %w", err)
+ 	}
+ 	defer pool.Close()
++	botusers.Start(ctx, logger, pool)
+ 	// Configuration Center hot reload (docs/configuration-center.md): build the
+ 	// snapshot manager, register the log-level subscriber, and poll Postgres for
+ 	// new revisions so a Hot change takes effect without a restart. Non-secret
+diff --git a/internal/botusers/botusers.go b/internal/botusers/botusers.go
+new file mode 100644
+index 0000000..21be117
+--- /dev/null
++++ b/internal/botusers/botusers.go
+@@ -0,0 +1,100 @@
++// Package botusers keeps the "N monthly users" number shown on bot profiles.
++//
++// The number is how many different people wrote to the bot in the last 30 days.
++// The operator can override it per bot in private_bot_monthly_users.
++package botusers
++
++import (
++	"context"
++	"sync/atomic"
++	"time"
++
++	"github.com/jackc/pgx/v5/pgxpool"
++	"go.uber.org/zap"
++)
++
++const (
++	refreshEvery = 30 * time.Second
++	window       = 30 * 24 * time.Hour
++
++	createSQL = `CREATE TABLE IF NOT EXISTS private_bot_monthly_users (
++	bot_user_id bigint PRIMARY KEY,
++	users integer NOT NULL CHECK (users >= 0)
++)`
++
++	querySQL = `SELECT b.bot_user_id, COALESCE(o.users, c.users, 0)::bigint
++FROM bots b
++LEFT JOIN private_bot_monthly_users o ON o.bot_user_id = b.bot_user_id
++LEFT JOIN (
++	SELECT m.recipient_user_id, count(DISTINCT m.sender_user_id) AS users
++	FROM private_messages m
++	JOIN bots b2 ON b2.bot_user_id = m.recipient_user_id
++	WHERE m.message_date >= $1::bigint
++	GROUP BY m.recipient_user_id
++) c ON c.recipient_user_id = b.bot_user_id`
++)
++
++var counts atomic.Pointer[map[int64]int]
++
++// Count returns the monthly users of a bot, or 0 when unknown.
++func Count(botUserID int64) int {
++	current := counts.Load()
++	if current == nil {
++		return 0
++	}
++	return (*current)[botUserID]
++}
++
++// Start refreshes the numbers until ctx ends. A failure is logged and never
++// stops the server: the profile just keeps the last known number.
++func Start(ctx context.Context, logger *zap.Logger, pool *pgxpool.Pool) {
++	go func() {
++		ticker := time.NewTicker(refreshEvery)
++		defer ticker.Stop()
++		created, reported := false, false
++		for {
++			if !created {
++				if _, err := pool.Exec(ctx, createSQL); err != nil {
++					logger.Warn("bot monthly users: create table", zap.Error(err))
++				} else {
++					created = true
++				}
++			}
++			if created {
++				if next, err := load(ctx, pool); err != nil {
++					logger.Warn("bot monthly users: refresh", zap.Error(err))
++				} else {
++					counts.Store(&next)
++					if !reported {
++						reported = true
++						logger.Info("bot monthly users ready", zap.Int("bots", len(next)))
++					}
++				}
++			}
++			select {
++			case <-ctx.Done():
++				return
++			case <-ticker.C:
++			}
++		}
++	}()
++}
++
++func load(ctx context.Context, pool *pgxpool.Pool) (map[int64]int, error) {
++	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
++	defer cancel()
++	rows, err := pool.Query(ctx, querySQL, time.Now().Add(-window).Unix())
++	if err != nil {
++		return nil, err
++	}
++	defer rows.Close()
++	out := map[int64]int{}
++	for rows.Next() {
++		var id, users int64
++		if err := rows.Scan(&id, &users); err != nil {
++			return nil, err
++		}
++		out[id] = int(users)
++	}
++	return out, rows.Err()
++}
+diff --git a/internal/rpc/convert_users.go b/internal/rpc/convert_users.go
+index 8dda9be..c33eb60 100644
+--- a/internal/rpc/convert_users.go
++++ b/internal/rpc/convert_users.go
+@@ -4,6 +4,7 @@ import (
+ 	"time"
+ 
+ 	"github.com/iamxvbaba/td/tg"
++	"telesrv/internal/botusers"
+ 	"telesrv/internal/domain"
+ )
+ 
+@@ -247,6 +248,9 @@ func applyTgUserBotFields(out *tg.User, u domain.User) {
+ 		version = 1
+ 	}
+ 	out.SetBotInfoVersion(version)
++	if monthly := botusers.Count(u.ID); monthly > 0 {
++		out.SetBotActiveUsers(monthly)
++	}
+ 	out.Phone = ""
+ }
+ 

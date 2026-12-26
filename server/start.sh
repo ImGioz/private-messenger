@@ -29,6 +29,11 @@ if [[ ! -d "$src/.git" ]]; then
   git init -q "$src"; git -C "$src" remote add origin https://github.com/iamxvbaba/gramsrv.git
   git -C "$src" fetch -q --depth 1 origin "$commit"; git -C "$src" checkout -q FETCH_HEAD
 fi
+# Доработки сервера из папки patches. Уже применённые пропускаются.
+for p in "$KIT_SERVER_DIR"/patches/*.patch; do
+  git -C "$src" apply --reverse --check "$p" 2>/dev/null || git -C "$src" apply "$p" || { echo "Не применилась доработка: $p"; exit 1; }
+done
+tag="${commit:0:12}-$(cat "$KIT_SERVER_DIR"/patches/*.patch | git hash-object --stdin | cut -c1-8)"
 if [[ ! -f "$env" ]]; then
   "$src/scripts/new-docker-env.sh" --advertise-ip "$ip" --public-base-url "http://$ip:2401" \
     --bridge-network --otp-webhook-url http://otp:2800/v1/otp/deliveries
@@ -49,7 +54,7 @@ P
 fi
 
 # Готовые образы в реестре отстают от исходников и не понимают текущий клиент, поэтому собираем свои.
-IMG_TAG=${commit:0:12} python3 - "$env" <<'P'
+IMG_TAG=$tag python3 - "$env" <<'P'
 import os, pathlib, re, sys
 p = pathlib.Path(sys.argv[1]); s = p.read_text()
 for k, v in (("TELESRV_IMAGE_PREFIX", "private-messenger"), ("TELESRV_IMAGE_TAG", os.environ["IMG_TAG"])):
@@ -61,8 +66,8 @@ dc=(docker compose --progress plain --project-directory "$src/deploy/docker" --e
     -f "$src/deploy/docker/compose.bridge-network.yaml" -f "$KIT_SERVER_DIR/compose.otp.yaml")
 "${dc[@]}" pull --ignore-buildable
 for n in server admin; do
-  docker image inspect "private-messenger/$n:${commit:0:12}" >/dev/null 2>&1 && continue
-  echo "Собираю $n из исходников (только в первый раз, это надолго)..."
+  docker image inspect "private-messenger/$n:$tag" >/dev/null 2>&1 && continue
+  echo "Собираю $n из исходников (один раз для каждой версии, это несколько минут)..."
   "${dc[@]}" build "$n"
 done
 "${dc[@]}" up -d --no-build --wait --wait-timeout 900 || { "${dc[@]}" logs --tail 80; exit 1; }

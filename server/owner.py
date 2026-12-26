@@ -11,12 +11,13 @@
   premium ТЕЛЕФОН|ID МЕСЯЦЕВ        выдать Premium
   stars ТЕЛЕФОН|ID СКОЛЬКО          выдать звёзды
   bot ТЕЛЕФОН|ID "ИМЯ" USERNAME     создать бота для этого владельца
+  bot-users ID_БОТА ЧИСЛО|auto      число пользователей в месяц; auto возвращает настоящий счётчик
   org "НАЗВАНИЕ" ["ОПИСАНИЕ"] [ФАЙЛ] включить верификацию от организации; значок .tgs или .webp
                                     (по умолчанию server/icons/custom.webp, а если его нет, badge.tgs)
   requests                          заявки на такую верификацию
   approve НОМЕР|all                 одобрить заявку или все сразу
 """
-import hashlib, http.cookiejar, json, os, pathlib, sys, urllib.error, urllib.parse, urllib.request, uuid
+import hashlib, http.cookiejar, json, os, pathlib, subprocess, sys, urllib.error, urllib.parse, urllib.request, uuid
 
 HERE = pathlib.Path(__file__).resolve().parent
 BASE = os.environ.get("ADMIN_URL", "http://127.0.0.1:2600")
@@ -111,6 +112,23 @@ def setup_org(company, description, icon):
     print(f"Готово: @verifierbot выдаёт значок от «{company}».\nТеперь напишите ему /verify в приложении.")
 
 
+def bot_users(ref, value):
+    if not ref.isdigit() or not (value == "auto" or value.isdigit() and int(value) < 2**31):
+        sys.exit("Пример: bot-users 123456789 125000   или   bot-users 123456789 auto")
+    if value == "auto":
+        sql = f"DELETE FROM private_bot_monthly_users WHERE bot_user_id = {int(ref)}"
+    else:
+        sql = (f"INSERT INTO private_bot_monthly_users SELECT bot_user_id, {int(value)} FROM bots WHERE bot_user_id = {int(ref)} "
+               "ON CONFLICT (bot_user_id) DO UPDATE SET users = EXCLUDED.users RETURNING users")
+    run = subprocess.run(["docker", "exec", "gramsrv-main-postgres-1", "psql", "-U", "telesrv", "-d", "telesrv_main",
+                          "-v", "ON_ERROR_STOP=1", "-qtAc", sql], capture_output=True, text=True)
+    if run.returncode:
+        sys.exit("Не получилось: " + run.stderr.strip())
+    if value != "auto" and not run.stdout.strip():
+        sys.exit(f"Бота с ID {ref} нет. ID указан в админ-панели, в карточке бота.")
+    print("Готово. Число обновится в течение минуты; если нет, перезапустите приложение.")
+
+
 def pending():
     return call("/api/botverification/requests?status=pending&limit=100")["rows"] or []
 
@@ -171,6 +189,8 @@ def main(a):
         custom = HERE / "icons/custom.webp"
         icon = pathlib.Path(a[2]).expanduser() if len(a) > 2 else custom if custom.exists() else HERE / "icons/badge.tgs"
         setup_org(a[0], a[1] if len(a) > 1 else f"Проверено: {a[0]}", icon)
+    elif cmd == "bot-users":
+        bot_users(a[0], a[1])
     elif cmd == "requests":
         rows = pending()
         for r in rows:

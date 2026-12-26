@@ -15,3 +15,17 @@ jobs:
           python3 server/owner.py gifts
           python3 server/owner.py gifts | grep -c "уже есть" | grep -qx 4
           python3 server/owner.py users
+      - name: Верификация от организации и число пользователей бота
+        run: |
+          python3 server/owner.py org "Тест" "Описание"
+          python3 -m venv /tmp/v && /tmp/v/bin/pip -q install pillow
+          /tmp/v/bin/python -c 'from PIL import Image; Image.new("RGBA", (100, 100), (90, 130, 190, 255)).save("/tmp/i.webp")'
+          python3 server/owner.py org "Тест" "Описание" /tmp/i.webp
+          python3 server/owner.py requests
+          python3 server/owner.py bot-users 93372553 125000
+          python3 server/owner.py bot-users 93372553 auto
+          ! python3 server/owner.py bot-users 1 5
+          docker logs gramsrv-main-server-1 2>&1 | grep "bot monthly users" | tee /tmp/l
+          grep -q "bot monthly users ready" /tmp/l && ! grep -q WARN /tmp/l
+      - name: Повторный запуск не пересобирает сервер
+        run: server/start.sh "$(hostname -I | awk '{print $1}')" | tee /tmp/again && ! grep -q "Собираю" /tmp/again

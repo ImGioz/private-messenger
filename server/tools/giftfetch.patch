@@ -1,16 +1,27 @@
 diff --git a/cmd/giftfetch/main.go b/cmd/giftfetch/main.go
-index 9a11231..db19d5a 100644
+index 9a11231..1dbbc15 100644
 --- a/cmd/giftfetch/main.go
 +++ b/cmd/giftfetch/main.go
-@@ -220,6 +220,7 @@ func main() {
+@@ -220,8 +220,18 @@ func main() {
  	allowedMissingThumbsRaw := flag.String("allow-missing-thumb", "", "comma-separated document_id:photo|video:type entries that may be recorded as explicitly missing after a failed download")
  	loginQR := flag.Bool("login-qr", false, "authorize the SESSION file through a QR login and exit without fetching (Telegram -> Settings -> Devices -> Link Desktop Device)")
  	qrPNG := flag.String("qr-png", "", "also write each rotated QR login token as a PNG to this path (default: <session>.qr.png)")
 +	logout := flag.Bool("logout", false, "sign the SESSION out of Telegram and exit")
++	flag.BoolVar(&offlineMode, "offline", false, "build the manifest only from files already present in -out, without connecting to Telegram")
  	flag.Parse()
  
++	if offlineMode {
++		if err := fetchCatalog(context.Background(), nil, *outDir, defaultMaxDocBytes, true, defaultWorkers, true, nil); err != nil {
++			fmt.Fprintln(os.Stderr, "ERROR:", err)
++			os.Exit(1)
++		}
++		return
++	}
++
  	session := strings.TrimSpace(os.Getenv("SESSION"))
-@@ -245,6 +246,24 @@ func main() {
+ 	if session == "" {
+ 		fmt.Fprintln(os.Stderr, "ERROR: SESSION is required")
+@@ -245,6 +255,24 @@ func main() {
  		return
  	}
  
@@ -35,7 +46,7 @@ index 9a11231..db19d5a 100644
  	if strings.TrimSpace(*outDir) == "" {
  		fmt.Fprintln(os.Stderr, "usage: SESSION=/path/to/session giftfetch -out <directory>")
  		fmt.Fprintln(os.Stderr, "       SESSION=/path/to/session giftfetch -login-qr")
-@@ -538,6 +557,18 @@ func fetchCatalog(ctx context.Context, api *tg.Client, outDir string, maxDocByte
+@@ -538,6 +566,23 @@ func fetchCatalog(ctx context.Context, api *tg.Client, outDir string, maxDocByte
  	if len(catalog.Gifts) > maxCatalogGifts {
  		return fmt.Errorf("gift catalog has %d entries, limit is %d", len(catalog.Gifts), maxCatalogGifts)
  	}
@@ -51,9 +62,197 @@ index 9a11231..db19d5a 100644
 +		}
 +		catalog.Gifts = selected
 +	}
++	if offlineMode {
++		if catalog.Gifts = localGifts(outDir, catalog.Gifts); len(catalog.Gifts) == 0 {
++			return errors.New("no gift has enough downloaded files")
++		}
++	}
  	manifest := catalogManifest{
  		Schema:       2,
  		Hash:         catalog.Hash,
+@@ -694,6 +739,9 @@ func fetchUpgradeAttributeSet(ctx context.Context, api *tg.Client, root string,
+ 			return upgradeAttributeSetManifest{}, err
+ 		}
+ 	}
++	if offlineMode {
++		result.Attributes, _, _ = localAttributes(root, result.Attributes)
++	}
+ 	if len(result.Attributes) == 0 {
+ 		return upgradeAttributeSetManifest{}, fmt.Errorf("payments.getStarGiftUpgradeAttributes(gift_id=%d) returned no attributes", giftID)
+ 	}
+diff --git a/cmd/giftfetch/offline.go b/cmd/giftfetch/offline.go
+new file mode 100644
+index 0000000..d2cd1d9
+--- /dev/null
++++ b/cmd/giftfetch/offline.go
+@@ -0,0 +1,89 @@
++package main
++
++import (
++	"fmt"
++	"path/filepath"
++
++	"github.com/iamxvbaba/td/tg"
++)
++
++// offlineMode builds the manifest only from files that are already on disk.
++var offlineMode bool
++
++func isLocal(root string, class tg.DocumentClass) bool {
++	doc, ok := class.(*tg.Document)
++	if !ok || doc.Size <= 0 {
++		return false
++	}
++	name, _ := documentNames(doc)
++	rel := filepath.Join("documents", fmt.Sprintf("%d%s", doc.ID, documentExtension(name, doc.MimeType)))
++	_, found, err := existingArtifact(root, rel, doc.Size, defaultMaxDocBytes)
++	return err == nil && found
++}
++
++func selectable(rarity tg.StarGiftAttributeRarityClass) bool {
++	value, ok := rarity.(*tg.StarGiftAttributeRarity)
++	return ok && value.Permille > 0
++}
++
++// localAttributes drops the models and patterns that were not downloaded and
++// reports whether the rest is enough for a collectible version.
++func localAttributes(root string, all []tg.StarGiftAttributeClass) (kept []tg.StarGiftAttributeClass, firstModel tg.DocumentClass, enough bool) {
++	models, patterns, backdrops := 0, 0, 0
++	for _, attribute := range all {
++		switch value := attribute.(type) {
++		case *tg.StarGiftAttributeModel:
++			if !isLocal(root, value.Document) {
++				continue
++			}
++			if selectable(value.Rarity) && !value.GetCrafted() {
++				if models == 0 {
++					firstModel = value.Document
++				}
++				models++
++			}
++		case *tg.StarGiftAttributePattern:
++			if !isLocal(root, value.Document) {
++				continue
++			}
++			if selectable(value.Rarity) {
++				patterns++
++			}
++		case *tg.StarGiftAttributeBackdrop:
++			if selectable(value.Rarity) {
++				backdrops++
++			}
++		}
++		kept = append(kept, attribute)
++	}
++	return kept, firstModel, models >= 1 && patterns >= 1 && backdrops >= 2
++}
++
++// localGifts keeps the collectible gifts that can be shown without downloading
++// anything else. A gift whose own animation is missing borrows its first model.
++func localGifts(root string, gifts []tg.StarGiftClass) []tg.StarGiftClass {
++	var out []tg.StarGiftClass
++	for _, class := range gifts {
++		gift, ok := class.(*tg.StarGift)
++		if !ok || gift.UpgradeStars <= 0 && gift.UpgradeVariants <= 0 {
++			continue
++		}
++		set := &tg.PaymentsStarGiftUpgradeAttributes{}
++		if _, err := readTLArtifact(root, filepath.Join("upgrade-attributes", fmt.Sprintf("%d.tl", gift.ID)), set); err != nil {
++			continue
++		}
++		kept, model, enough := localAttributes(root, set.Attributes)
++		title, _ := gift.GetTitle()
++		if !enough {
++			fmt.Printf("[skipped] %s: not enough files\n", title)
++			continue
++		}
++		note := ""
++		if !isLocal(root, gift.Sticker) {
++			gift.Sticker, note = model, ", own animation is missing"
++		}
++		fmt.Printf("[ready] %s: %d of %d attributes%s\n", title, len(kept), len(set.Attributes), note)
++		out = append(out, gift)
++	}
++	return out
++}
+diff --git a/cmd/giftfetch/offline_test.go b/cmd/giftfetch/offline_test.go
+new file mode 100644
+index 0000000..11e6a7f
+--- /dev/null
++++ b/cmd/giftfetch/offline_test.go
+@@ -0,0 +1,72 @@
++package main
++
++import (
++	"context"
++	"fmt"
++	"os"
++	"path/filepath"
++	"testing"
++
++	"github.com/iamxvbaba/td/bin"
++	"github.com/iamxvbaba/td/tg"
++
++	"telesrv/internal/officialgifts"
++)
++
++func TestOfflineBuildsPartialSnapshot(t *testing.T) {
++	root := t.TempDir()
++	document := func(id int64, local bool) *tg.Document {
++		body := []byte(fmt.Sprintf("file-%d", id))
++		if local {
++			if err := writeFileAtomic(filepath.Join(root, "documents", fmt.Sprintf("%d.tgs", id)), body); err != nil {
++				t.Fatal(err)
++			}
++		}
++		return &tg.Document{ID: id, AccessHash: 1, FileReference: []byte{1}, MimeType: "application/x-tgsticker", Size: int64(len(body)),
++			Attributes: []tg.DocumentAttributeClass{&tg.DocumentAttributeSticker{Alt: "x", Stickerset: &tg.InputStickerSetEmpty{}}}}
++	}
++	save := func(name string, value interface{ Encode(*bin.Buffer) error }) {
++		var raw bin.Buffer
++		if err := value.Encode(&raw); err != nil {
++			t.Fatal(err)
++		}
++		if err := writeFileAtomic(filepath.Join(root, name), raw.Buf); err != nil {
++			t.Fatal(err)
++		}
++	}
++	rarity := func(n int) tg.StarGiftAttributeRarityClass { return &tg.StarGiftAttributeRarity{Permille: n} }
++	gift := func(id int64, title string, sticker *tg.Document) *tg.StarGift {
++		out := &tg.StarGift{ID: id, Sticker: sticker, Stars: 100, ConvertStars: 50}
++		out.SetTitle(title)
++		out.SetUpgradeStars(25)
++		return out
++	}
++	catalog := &tg.PaymentsStarGifts{Hash: 1, Gifts: []tg.StarGiftClass{
++		gift(1, "Good", document(10, false)), gift(2, "Empty", document(20, true)), gift(3, "Unknown", document(30, true)),
++	}}
++	save("catalog.tl", catalog)
++	set := func(first int64, local bool) *tg.PaymentsStarGiftUpgradeAttributes {
++		return &tg.PaymentsStarGiftUpgradeAttributes{Attributes: []tg.StarGiftAttributeClass{
++			&tg.StarGiftAttributeModel{Name: "A", Document: document(first, local), Rarity: rarity(500)},
++			&tg.StarGiftAttributeModel{Name: "B", Document: document(first+1, false), Rarity: rarity(500)},
++			&tg.StarGiftAttributePattern{Name: "P", Document: document(first+2, local), Rarity: rarity(1000)},
++			&tg.StarGiftAttributeBackdrop{Name: "X", BackdropID: 1, Rarity: rarity(500)},
++			&tg.StarGiftAttributeBackdrop{Name: "Y", BackdropID: 2, Rarity: rarity(500)},
++		}}
++	}
++	save("upgrade-attributes/1.tl", set(11, true))
++	save("upgrade-attributes/2.tl", set(21, false))
++
++	offlineMode = true
++	defer func() { offlineMode = false }()
++	if err := fetchCatalog(context.Background(), nil, root, defaultMaxDocBytes, true, 2, true, nil); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := os.Stat(filepath.Join(root, "manifest.json")); err != nil {
++		t.Fatal(err)
++	}
++	list, err := officialgifts.New(root).List(context.Background())
++	if err != nil || len(list) != 1 || list[0].Title != "Good" || list[0].ModelCount != 1 || !list[0].CanUpgrade() {
++		t.Fatalf("snapshot = %+v, %v", list, err)
++	}
++}
 diff --git a/cmd/giftfetch/select.go b/cmd/giftfetch/select.go
 new file mode 100644
 index 0000000..3e5d459

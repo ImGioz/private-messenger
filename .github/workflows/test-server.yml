@@ -42,6 +42,8 @@ jobs:
         run: |
           server/nft.sh build
           docker run --rm -v private-messenger-giftfetch:/data golang:1.26.12-alpine /data/giftfetch 2>&1 | grep "SESSION is required"
+          rm -rf /tmp/o && mkdir /tmp/o
+          ! docker run --rm --network none -v private-messenger-giftfetch:/data -v /tmp/o:/out golang:1.26.12-alpine /data/giftfetch -offline -out /out
       - name: Повторный запуск не пересобирает сервер
         run: server/start.sh "$(hostname -I | awk '{print $1}')" | tee /tmp/again && ! grep -q "Собираю" /tmp/again
   tests:

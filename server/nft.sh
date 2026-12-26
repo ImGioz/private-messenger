@@ -14,6 +14,19 @@ docker run --rm -v "$src:/src:ro" -v "$vol:/data" -v private-messenger-gomod:/go
   -w /src -e CGO_ENABLED=0 "$image" go build -buildvcs=false -o /data/giftfetch ./cmd/giftfetch
 [[ "${1:-}" != build ]] || exit 0
 
+publish() {
+  docker run --rm -v "$out:/out" "$image" chmod -R a+rX /out
+  echo; echo "Перезапускаю сервер, чтобы он увидел подарки..."
+  "$dir/start.sh" >/dev/null
+  docker restart gramsrv-main-server-1 >/dev/null
+  for _ in $(seq 1 120); do [[ "$(docker inspect -f '{{.State.Health.Status}}' gramsrv-main-server-1)" = healthy ]] && break; sleep 3; done
+  python3 "$dir/owner.py" import-nft
+}
+if [[ "${1:-}" = ready ]]; then    # без входа в Telegram: только то, что уже скачано
+  docker run --rm --network none -v "$vol:/data" -v "$out:/out" "$image" /data/giftfetch -offline -out /out
+  publish; exit 0
+fi
+
 # Общий ключ из исходников Telegram блокирует (API_ID_PUBLISHED_FLOOD), поэтому нужен свой. Он хранится только на этом Mac.
 api="$dir/.telegram-api"
 if ! grep -q '^TG_API_HASH=.' "$api" 2>/dev/null; then
@@ -41,26 +54,28 @@ echo; echo "Откройте Telegram на телефоне: Настройки 
 fetch -it "${tool[@]}" -login-qr || { echo "Войти не удалось. Если выше есть API_ID_INVALID, ключ введён с ошибкой: очистите его командой  : > '$api'  и запустите снова."; exit 1; }
 echo; echo "Подарки, у которых есть NFT-версия:"
 fetch -e GIFT_ONLY='?' "${tool[@]}" -out /out | grep -v '^\['
-echo; read -r -p "Какие скачать? Названия через запятую, лучше 1-3: " names
-case "$names" in
-  ""|"?") echo "Ничего не выбрано."; exit 1 ;;
-  все|Все|ВСЕ|all|All|ALL) names=""; echo "Скачиваю весь каталог. Это может идти до 4 часов, не закрывайте окно." ;;
-esac
-get() { fetch -e GIFT_ONLY="$names" "${tool[@]}" -out /out -skip-thumbs -workers 3 "$@"; }
-done_ok=0
+log=$(mktemp)
+ask() {
+  echo; read -r -p "Какие скачать? Названия из списка через запятую или слово все: " names
+  case "$names" in
+    ""|"?") echo "Ничего не выбрано."; exit 1 ;;
+    все|Все|ВСЕ|all|All|ALL) names=""; echo "Скачиваю весь каталог. Это может идти до 4 часов, не закрывайте окно." ;;
+  esac
+}
+ask
+get() { fetch -e GIFT_ONLY="$names" "${tool[@]}" -out /out -skip-thumbs -workers 3 "$@" 2>&1 | tee "$log"; }
+done_ok=0; fresh=1
 for i in $(seq 1 40); do
   # Telegram часто обрывает длинную загрузку. Скачанные файлы повторно не качаются.
   # Каждый третий раз список берём заново: ссылки на файлы со временем устаревают.
-  if (( i % 3 == 1 )); then get && done_ok=1 || true; else get -reuse-metadata && done_ok=1 || true; fi
+  if (( fresh || i % 3 == 1 )); then fresh=0; get && done_ok=1 || true; else get -reuse-metadata && done_ok=1 || true; fi
   (( done_ok )) && break
+  if grep -q "no such gifts" "$log"; then
+    echo; echo "Этого подарка нет в каталоге Telegram: $(sed -n 's/.*no such gifts: //p' "$log" | head -1). Выберите из списка выше."
+    ask; fresh=1; continue
+  fi
   echo; echo "Загрузка прервалась, файлов уже есть: $(ls "$out/documents" 2>/dev/null | wc -l | tr -d ' '). Продолжу через 20 секунд (попытка $i из 40)."
   sleep 20
 done
 (( done_ok )) || { echo "Telegram не отдаёт часть файлов. Попробуйте позже: скачанное сохранится."; exit 1; }
-fetch -v "$out:/out" "$image" chmod -R a+rX /out
-
-echo; echo "Перезапускаю сервер, чтобы он увидел подарки..."
-"$dir/start.sh" >/dev/null
-docker restart gramsrv-main-server-1 >/dev/null
-for _ in $(seq 1 120); do [[ "$(docker inspect -f '{{.State.Health.Status}}' gramsrv-main-server-1)" = healthy ]] && break; sleep 3; done
-python3 "$dir/owner.py" import-nft
+publish

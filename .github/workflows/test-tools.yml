@@ -1,0 +1,21 @@
+name: Проверить загрузку подарков
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tools:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: kit }
+      - run: |
+          commit=$(sed -n 's/^commit=//p' kit/server/start.sh)
+          git init -q src && cd src && git remote add origin https://github.com/iamxvbaba/gramsrv.git
+          git fetch -q --depth 1 origin "$commit" && git checkout -q FETCH_HEAD
+          git apply ../kit/server/tools/giftfetch.patch
+      - uses: actions/setup-go@v5
+        with: { go-version-file: src/go.mod, cache: false }
+      - run: go vet ./cmd/giftfetch && go test ./cmd/giftfetch
+        working-directory: src

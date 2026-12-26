@@ -11,6 +11,9 @@
   premium ТЕЛЕФОН|ID МЕСЯЦЕВ        выдать Premium
   stars ТЕЛЕФОН|ID СКОЛЬКО          выдать звёзды
   bot ТЕЛЕФОН|ID "ИМЯ" USERNAME     создать бота для этого владельца
+  org "НАЗВАНИЕ" ["ОПИСАНИЕ"]       включить верификацию от организации (значок server/icons/badge.tgs)
+  requests                          заявки на такую верификацию
+  approve НОМЕР|all                 одобрить заявку или все сразу
 """
 import http.cookiejar, json, os, pathlib, sys, urllib.error, urllib.parse, urllib.request, uuid
 
@@ -76,19 +79,44 @@ def gifts():
     return call("/api/gifts")["Gifts"] or []
 
 
+def upload(name, info, path):
+    b = uuid.uuid4().hex
+    body = (f'--{b}\r\nContent-Disposition: form-data; name="metadata"\r\n\r\n{json.dumps(info, ensure_ascii=False)}\r\n'
+            f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="{path.name}"\r\n'
+            f'Content-Type: application/x-tgsticker\r\n\r\n').encode() + path.read_bytes() + f"\r\n--{b}--\r\n".encode()
+    return call("/api/actions/" + name, body, "multipart/form-data; boundary=" + b)
+
+
+VERIFIER_BOT, ICON_SET = 1250000013, "org_badge"    # встроенный @verifierbot
+
+
+def setup_org(company, description):
+    def icon_set():
+        return next((r for r in call("/api/stickers?kind=emoji")["rows"] or [] if r["ShortName"] == ICON_SET), None)
+    pack = icon_set()
+    if not pack:
+        upload("create-sticker-set", meta(title="Значок организации", short_name=ICON_SET, kind="emoji", emoji="⭐"), HERE / "icons/badge.tgs")
+        pack = icon_set()
+    doc = call(f"/api/stickers/{pack['ID']}/documents")["document_ids"][0]
+    act("upsert-verification-icon", document_id=doc, name=company, owner_bot_id=0)
+    old = next((v for v in call("/api/botverification/verifiers")["rows"] or [] if v["BotID"] == str(VERIFIER_BOT)), None)
+    act("grant-bot-verifier", bot_id=VERIFIER_BOT, icon_document_id=doc, company_name=company,
+        default_description=description, can_modify_custom_description=False, version=old["Version"] if old else 0)
+    print(f"Готово: @verifierbot выдаёт значок от «{company}».\nТеперь напишите ему /verify в приложении.")
+
+
+def pending():
+    return call("/api/botverification/requests?status=pending&limit=100")["rows"] or []
+
+
 def import_gifts():
     have = {g["Title"] for g in gifts()}
     for i, g in enumerate(json.loads((HERE / "gifts/gifts.json").read_text())):
         if g["title"] in have:
             print("уже есть:", g["title"])
             continue
-        b = uuid.uuid4().hex
-        info = json.dumps(meta(gift_id="0", title=g["title"], stars=str(g["stars"]), convert_stars=str(g["stars"] // 2),
-                               enabled=True, sort_order=i), ensure_ascii=False)
-        body = (f'--{b}\r\nContent-Disposition: form-data; name="metadata"\r\n\r\n{info}\r\n'
-                f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="{g["file"]}"\r\n'
-                f'Content-Type: application/x-tgsticker\r\n\r\n').encode() + (HERE / "gifts" / g["file"]).read_bytes() + f"\r\n--{b}--\r\n".encode()
-        call("/api/actions/import-gift", body, "multipart/form-data; boundary=" + b)
+        upload("import-gift", meta(gift_id="0", title=g["title"], stars=str(g["stars"]), convert_stars=str(g["stars"] // 2),
+                                   enabled=True, sort_order=i), HERE / "gifts" / g["file"])
         print("загружен:", g["title"])
 
 
@@ -133,6 +161,20 @@ def main(a):
     elif cmd == "bot":
         r = act("create-bot", owner_user_id=user(a[0]), name=a[1], username=a[2])
         print("Бот создан. ID:", (r.get("details") or {}).get("bot_user_id"), "\nТокен можно посмотреть в админ-панели: Bots")
+    elif cmd == "org":
+        setup_org(a[0], a[1] if len(a) > 1 else f"Проверено: {a[0]}")
+    elif cmd == "requests":
+        rows = pending()
+        for r in rows:
+            print(f"№{r['ID']}  {r['PeerTitle']} @{r['PeerUsername']}  от @{r['ApplicantUsername'] or r['ApplicantUserID']}: {r['Reason']}")
+        print("Одобрить: python3 server/owner.py approve НОМЕР" if rows else "Новых заявок нет")
+    elif cmd == "approve":
+        rows = [r for r in pending() if a[0] in ("all", r["ID"])]
+        if not rows:
+            sys.exit("Такой заявки нет. Список: python3 server/owner.py requests")
+        for r in rows:
+            call(f"/api/botverification/requests/{r['ID']}/approve", meta(version=r["Version"], internal_note=""))
+            print("Одобрено:", r["PeerTitle"])
     else:
         sys.exit(__doc__)
 

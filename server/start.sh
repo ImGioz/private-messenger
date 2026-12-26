@@ -87,5 +87,6 @@ cat <<T
 Сервер работает: $ip:2398
 Админ-панель:   http://127.0.0.1:2600  (логин admin, пароль: python3 server/owner.py password)
 Коды входа:     docker logs -f gramsrv-main-otp-1
+Bot API:        http://127.0.0.1:2402
 Настройки приложения записаны в ios/server.json
 T

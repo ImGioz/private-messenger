@@ -14,3 +14,9 @@ services:
   server:
     volumes:
       - ${KIT_SERVER_DIR:?}/official-gifts:/app/data/official-gifts:ro
+    # Bot API для ботов, запущенных на этом же Mac. Из сети он не виден.
+    environment:
+      TELESRV_BOT_API_ADDR: 0.0.0.0:8081
+      TELESRV_BOT_API_PUBLIC_URL: http://127.0.0.1:2402
+    ports:
+      - "127.0.0.1:2402:8081"

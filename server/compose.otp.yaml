@@ -11,3 +11,6 @@ services:
     volumes:
       - ${KIT_SERVER_DIR:?}/otp.py:/app/otp.py:ro
     networks: [control]
+  server:
+    volumes:
+      - ${KIT_SERVER_DIR:?}/official-gifts:/app/data/official-gifts:ro

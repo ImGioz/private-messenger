@@ -6,6 +6,9 @@
   users [ПОИСК]                     список аккаунтов
   gifts                             загрузить подарки из server/gifts
   give ТЕЛЕФОН|ID "ПОДАРОК" [ТЕКСТ] подарить
+  import-nft                        добавить подарки, скачанные через «Скачать NFT.command»
+  models "ПОДАРОК"                  список моделей NFT-версии
+  nft ТЕЛЕФОН|ID "ПОДАРОК" ["МОДЕЛЬ"] подарить NFT-версию (без модели — случайная)
   badge ТЕЛЕФОН|ID on|off           галочка пользователю
   badge-channel ID on|off           галочка каналу или группе
   premium ТЕЛЕФОН|ID МЕСЯЦЕВ        выдать Premium
@@ -79,6 +82,40 @@ def user(ref):
 
 def gifts():
     return call("/api/gifts")["Gifts"] or []
+
+
+def find_gift(title):
+    found = [g for g in gifts() if g["Title"].lower() == title.lower()]
+    if not found:
+        sys.exit("Нет такого подарка. Доступны: " + ", ".join(g["Title"] for g in gifts()))
+    return found[0]
+
+
+def import_nft():
+    have = {g["Title"] for g in gifts()}
+    for g in call("/api/official-gifts")["gifts"]:
+        if g["title"] in have:
+            print("уже есть:", g["title"])
+            continue
+        slug = "".join(c for c in g["title"].lower() if c.isascii() and c.isalnum())[:40] or "gift" + g["source_gift_id"]
+        act("import-official-gift", source_gift_id=g["source_gift_id"], gift_id="0", title=g["title"], stars=g["stars"],
+            convert_stars=g["convert_stars"], enabled=True, include_collectible=g["can_upgrade"], slug_prefix=slug)
+        print("добавлен:", g["title"], f"(моделей: {g['model_count']})" if g["can_upgrade"] else "(без NFT-версии)")
+
+
+def models(title):
+    return call(f"/api/gifts/{find_gift(title)['GiftID']}/attributes")["models"]
+
+
+def give_nft(ref, title, model):
+    uid, gift, extra = user(ref), find_gift(title), {}
+    if model:
+        match = [m for m in models(title) if m["name"].lower() == model.lower()]
+        if not match:
+            sys.exit(f'Нет такой модели. Список: python3 server/owner.py models "{title}"')
+        extra["model_attribute_id"] = str(match[0]["id"])
+    act("give-gift", user_id=uid, gift_id=gift["GiftID"], upgrade=True, **extra)
+    print("Подарена NFT-версия:", gift["Title"], model or "(случайная модель)")
 
 
 def upload(name, info, path):
@@ -169,11 +206,15 @@ def main(a):
     elif cmd == "gifts":
         import_gifts()
     elif cmd == "give":
-        uid, match = user(a[0]), [g for g in gifts() if g["Title"].lower() == a[1].lower()]
-        if not match:
-            sys.exit("Нет такого подарка. Доступны: " + ", ".join(g["Title"] for g in gifts()))
-        act("give-gift", user_id=uid, gift_id=match[0]["GiftID"], message=" ".join(a[2:]))
-        print("Подарено:", match[0]["Title"])
+        uid, gift = user(a[0]), find_gift(a[1])
+        act("give-gift", user_id=uid, gift_id=gift["GiftID"], message=" ".join(a[2:]))
+        print("Подарено:", gift["Title"])
+    elif cmd == "import-nft":
+        import_nft()
+    elif cmd == "models":
+        print("\n".join(m["name"] for m in models(a[0])) or "У этого подарка нет NFT-версии")
+    elif cmd == "nft":
+        give_nft(a[0], a[1], a[2] if len(a) > 2 else "")
     elif cmd == "badge":
         act("set-verified", user_id=user(a[0]), verified=on(a[1])); print("Готово")
     elif cmd == "badge-channel":

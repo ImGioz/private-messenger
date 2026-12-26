@@ -4,3 +4,4 @@ __pycache__/
 запуск.log
 server/.docker/
 server/icons/custom.*
+server/official-gifts/

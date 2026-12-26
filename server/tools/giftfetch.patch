@@ -1,0 +1,174 @@
+diff --git a/cmd/giftfetch/main.go b/cmd/giftfetch/main.go
+index 9a11231..db19d5a 100644
+--- a/cmd/giftfetch/main.go
++++ b/cmd/giftfetch/main.go
+@@ -220,6 +220,7 @@ func main() {
+ 	allowedMissingThumbsRaw := flag.String("allow-missing-thumb", "", "comma-separated document_id:photo|video:type entries that may be recorded as explicitly missing after a failed download")
+ 	loginQR := flag.Bool("login-qr", false, "authorize the SESSION file through a QR login and exit without fetching (Telegram -> Settings -> Devices -> Link Desktop Device)")
+ 	qrPNG := flag.String("qr-png", "", "also write each rotated QR login token as a PNG to this path (default: <session>.qr.png)")
++	logout := flag.Bool("logout", false, "sign the SESSION out of Telegram and exit")
+ 	flag.Parse()
+ 
+ 	session := strings.TrimSpace(os.Getenv("SESSION"))
+@@ -245,6 +246,24 @@ func main() {
+ 		return
+ 	}
+ 
++	if *logout {
++		run(defaultLoginTimeout, opts, func(ctx context.Context, client *telegram.Client) error {
++			status, err := client.Auth().Status(ctx)
++			if err != nil {
++				return fmt.Errorf("auth status: %w", err)
++			}
++			if !status.Authorized {
++				return nil
++			}
++			if _, err := client.API().AuthLogOut(ctx); err != nil {
++				return fmt.Errorf("auth.logOut: %w", err)
++			}
++			fmt.Println("[logged out]")
++			return nil
++		})
++		return
++	}
++
+ 	if strings.TrimSpace(*outDir) == "" {
+ 		fmt.Fprintln(os.Stderr, "usage: SESSION=/path/to/session giftfetch -out <directory>")
+ 		fmt.Fprintln(os.Stderr, "       SESSION=/path/to/session giftfetch -login-qr")
+@@ -538,6 +557,18 @@ func fetchCatalog(ctx context.Context, api *tg.Client, outDir string, maxDocByte
+ 	if len(catalog.Gifts) > maxCatalogGifts {
+ 		return fmt.Errorf("gift catalog has %d entries, limit is %d", len(catalog.Gifts), maxCatalogGifts)
+ 	}
++	if wanted := strings.TrimSpace(os.Getenv("GIFT_ONLY")); wanted == "?" {
++		for _, title := range upgradeableTitles(catalog.Gifts) {
++			fmt.Println(title)
++		}
++		return nil
++	} else if wanted != "" {
++		selected, err := selectGifts(catalog.Gifts, wanted)
++		if err != nil {
++			return err
++		}
++		catalog.Gifts = selected
++	}
+ 	manifest := catalogManifest{
+ 		Schema:       2,
+ 		Hash:         catalog.Hash,
+diff --git a/cmd/giftfetch/select.go b/cmd/giftfetch/select.go
+new file mode 100644
+index 0000000..3e5d459
+--- /dev/null
++++ b/cmd/giftfetch/select.go
+@@ -0,0 +1,74 @@
++package main
++
++import (
++	"fmt"
++	"sort"
++	"strings"
++
++	"github.com/iamxvbaba/td/tg"
++)
++
++// upgradeableTitles lists the gifts that have a collectible version.
++func upgradeableTitles(gifts []tg.StarGiftClass) []string {
++	var out []string
++	for _, class := range gifts {
++		gift, ok := class.(*tg.StarGift)
++		if !ok || gift.UpgradeStars <= 0 && gift.UpgradeVariants <= 0 {
++			continue
++		}
++		if title, ok := gift.GetTitle(); ok && title != "" {
++			out = append(out, title)
++		}
++	}
++	sort.Strings(out)
++	return out
++}
++
++// giftKey makes titles comparable: case, spaces and any apostrophe do not matter.
++func giftKey(title string) string {
++	return strings.Map(func(r rune) rune {
++		switch r {
++		case ' ', '\'', '’', '‘', '`', '-':
++			return -1
++		}
++		return r
++	}, strings.ToLower(title))
++}
++
++// selectGifts keeps the gifts named in a comma-separated list.
++func selectGifts(gifts []tg.StarGiftClass, wanted string) ([]tg.StarGiftClass, error) {
++	missing := map[string]string{}
++	for _, name := range strings.Split(wanted, ",") {
++		if name = strings.TrimSpace(name); name != "" {
++			missing[giftKey(name)] = name
++		}
++	}
++	names := make(map[string]bool, len(missing))
++	for key := range missing {
++		names[key] = true
++	}
++	var out []tg.StarGiftClass
++	for _, class := range gifts {
++		gift, ok := class.(*tg.StarGift)
++		if !ok {
++			continue
++		}
++		title, _ := gift.GetTitle()
++		if key := giftKey(title); names[key] {
++			out = append(out, class)
++			delete(missing, key)
++		}
++	}
++	if len(missing) > 0 {
++		var list []string
++		for _, name := range missing {
++			list = append(list, name)
++		}
++		sort.Strings(list)
++		return nil, fmt.Errorf("no such gifts: %s", strings.Join(list, ", "))
++	}
++	if len(out) == 0 {
++		return nil, fmt.Errorf("no gifts selected")
++	}
++	return out, nil
++}
+diff --git a/cmd/giftfetch/select_test.go b/cmd/giftfetch/select_test.go
+new file mode 100644
+index 0000000..e948846
+--- /dev/null
++++ b/cmd/giftfetch/select_test.go
+@@ -0,0 +1,32 @@
++package main
++
++import (
++	"reflect"
++	"testing"
++
++	"github.com/iamxvbaba/td/tg"
++)
++
++func TestSelectGifts(t *testing.T) {
++	make := func(id int64, title string, upgrade int64) *tg.StarGift {
++		gift := &tg.StarGift{ID: id}
++		if title != "" {
++			gift.SetTitle(title)
++		}
++		if upgrade > 0 {
++			gift.SetUpgradeStars(upgrade)
++		}
++		return gift
++	}
++	gifts := []tg.StarGiftClass{make(1, "Blue Hat", 10), make(2, "", 0), make(3, "Cook’s Pot", 5), make(4, "Plain", 0)}
++	if got := upgradeableTitles(gifts); !reflect.DeepEqual(got, []string{"Blue Hat", "Cook’s Pot"}) {
++		t.Fatalf("titles = %v", got)
++	}
++	got, err := selectGifts(gifts, " blue hat, cook's pot ,")
++	if err != nil || len(got) != 2 {
++		t.Fatalf("selected = %v, %v", got, err)
++	}
++	if _, err := selectGifts(gifts, "Blue Hat, Nothing"); err == nil {
++		t.Fatal("an unknown name must be reported")
++	}
++}

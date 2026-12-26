@@ -27,6 +27,21 @@ jobs:
           ! python3 server/owner.py bot-users 1 5
           docker logs gramsrv-main-server-1 2>&1 | grep "bot monthly users" | tee /tmp/l
           grep -q "bot monthly users ready" /tmp/l && ! grep -q WARN /tmp/l
+      - name: Импорт NFT-подарка из пробного каталога и выдача
+        run: |
+          python3 .github/fake-gifts.py server/gifts server/official-gifts
+          docker restart gramsrv-main-server-1
+          for _ in $(seq 1 60); do [ "$(docker inspect -f '{{.State.Health.Status}}' gramsrv-main-server-1)" = healthy ] && break; sleep 3; done
+          python3 server/owner.py import-nft
+          python3 server/owner.py import-nft | grep "уже есть"
+          python3 server/owner.py models "Test NFT"
+          python3 server/owner.py nft 93372553 "Test NFT"
+          python3 server/owner.py nft 93372553 "test nft" "Red"
+          docker exec gramsrv-main-postgres-1 psql -U telesrv -d telesrv_main -c "select slug, owner_peer_id from unique_star_gifts" || true
+      - name: Программа загрузки подарков собирается
+        run: |
+          server/nft.sh build
+          docker run --rm -v private-messenger-giftfetch:/data golang:1.26.12-alpine /data/giftfetch 2>&1 | grep "SESSION is required"
       - name: Повторный запуск не пересобирает сервер
         run: server/start.sh "$(hostname -I | awk '{print $1}')" | tee /tmp/again && ! grep -q "Собираю" /tmp/again
   tests:
@@ -48,4 +63,5 @@ jobs:
         run: |
           go vet ./internal/botmedia ./internal/botusers ./internal/app/bots
           go test ./internal/app/bots
+          git apply ../kit/server/tools/giftfetch.patch && go test ./cmd/giftfetch
           go test ./internal/rpc -run 'BotInfo|BotFull|TgUser'

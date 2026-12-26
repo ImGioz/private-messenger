@@ -29,3 +29,23 @@ jobs:
           grep -q "bot monthly users ready" /tmp/l && ! grep -q WARN /tmp/l
       - name: Повторный запуск не пересобирает сервер
         run: server/start.sh "$(hostname -I | awk '{print $1}')" | tee /tmp/again && ! grep -q "Собираю" /tmp/again
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: kit }
+      - name: Исходники сервера с доработками
+        run: |
+          commit=$(sed -n 's/^commit=//p' kit/server/start.sh)
+          git init -q src && cd src && git remote add origin https://github.com/iamxvbaba/gramsrv.git
+          git fetch -q --depth 1 origin "$commit" && git checkout -q FETCH_HEAD
+          for p in ../kit/server/patches/*.patch; do git apply "$p"; done
+      - uses: actions/setup-go@v5
+        with: { go-version-file: src/go.mod, cache: false }
+      - name: Тесты
+        working-directory: src
+        run: |
+          go vet ./internal/botmedia ./internal/botusers ./internal/app/bots
+          go test ./internal/app/bots
+          go test ./internal/rpc -run 'BotInfo|BotFull|TgUser'

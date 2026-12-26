@@ -29,9 +29,11 @@ if [[ ! -d "$src/.git" ]]; then
   git init -q "$src"; git -C "$src" remote add origin https://github.com/iamxvbaba/gramsrv.git
   git -C "$src" fetch -q --depth 1 origin "$commit"; git -C "$src" checkout -q FETCH_HEAD
 fi
-# Доработки сервера из папки patches. Уже применённые пропускаются.
+# Доработки сервера из папки patches накладываются заново на чистые исходники. Настройки и данные это не трогает.
+git -C "$src" checkout -q -f "$commit" -- cmd internal
+git -C "$src" clean -fdq -- cmd internal
 for p in "$KIT_SERVER_DIR"/patches/*.patch; do
-  git -C "$src" apply --reverse --check "$p" 2>/dev/null || git -C "$src" apply "$p" || { echo "Не применилась доработка: $p"; exit 1; }
+  git -C "$src" apply "$p" || { echo "Не применилась доработка: $p"; exit 1; }
 done
 tag="${commit:0:12}-$(cat "$KIT_SERVER_DIR"/patches/*.patch | git hash-object --stdin | cut -c1-8)"
 if [[ ! -f "$env" ]]; then

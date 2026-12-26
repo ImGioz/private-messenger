@@ -12,6 +12,8 @@ services:
       - ${KIT_SERVER_DIR:?}/otp.py:/app/otp.py:ro
     networks: [control]
   server:
+    env_file:
+      - ${KIT_SERVER_DIR:?}/brand.env
     volumes:
       - ${KIT_SERVER_DIR:?}/official-gifts:/app/data/official-gifts:ro
     # Bot API для ботов, запущенных на этом же Mac. Из сети он не виден.

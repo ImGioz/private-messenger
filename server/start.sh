@@ -6,6 +6,7 @@ kit=$(dirname "$KIT_SERVER_DIR"); src="$KIT_SERVER_DIR/gramsrv"; env="$src/deplo
 commit=cafaed764ccc1eb6e17cbd5f68b0aadd4b3d1be9
 for c in git docker curl openssl python3; do command -v $c >/dev/null || { echo "Не найдено: $c"; exit 1; }; done
 mkdir -p "$KIT_SERVER_DIR/official-gifts"
+touch "$KIT_SERVER_DIR/brand.env"    # название сервера, см. name.py
 chmod 644 "$KIT_SERVER_DIR/otp.py"  # контейнер читает файл от имени другого пользователя
 docker info >/dev/null 2>&1 || { echo "Запустите Docker Desktop и повторите."; exit 1; }
 

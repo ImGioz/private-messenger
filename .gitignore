@@ -10,3 +10,5 @@ server/.telegram-api
 server/icons/custom-white.webp
 bot/.token
 bot/support.db*
+server/brand.env
+название.log

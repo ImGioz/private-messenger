@@ -42,7 +42,7 @@ def call(path, body=None, ctype="application/json"):
     data = body if isinstance(body, (bytes, type(None))) else json.dumps(body).encode()
     req = urllib.request.Request(BASE + path, data, {"Content-Type": ctype, "X-CSRF-Token": csrf})
     try:
-        out = json.load(web.open(req, timeout=60))
+        out = json.load(web.open(req, timeout=600))
     except urllib.error.HTTPError as e:
         if e.code == 429 and path == "/api/login":
             print("Панель просит подождать минуту: слишком много входов подряд...", file=sys.stderr)
@@ -96,15 +96,23 @@ def find_gift(title):
 
 
 def import_nft():
-    have = {g["Title"] for g in gifts()}
+    have, failed = {g["Title"] for g in gifts()}, []
     for g in call("/api/official-gifts")["gifts"]:
+        g["title"] = g["title"] or "Official gift " + g["source_gift_id"]    # старые подарки в каталоге без названия
         if g["title"] in have:
             print("уже есть:", g["title"])
             continue
         slug = "".join(c for c in g["title"].lower() if c.isascii() and c.isalnum())[:40] or "gift" + g["source_gift_id"]
-        act("import-official-gift", source_gift_id=g["source_gift_id"], gift_id="0", title=g["title"], stars=g["stars"],
-            convert_stars=g["convert_stars"], enabled=True, include_collectible=g["can_upgrade"], slug_prefix=slug)
+        try:
+            act("import-official-gift", source_gift_id=g["source_gift_id"], gift_id="0", title=g["title"], stars=g["stars"],
+                convert_stars=g["convert_stars"], enabled=True, include_collectible=g["can_upgrade"], slug_prefix=slug)
+        except SystemExit as e:    # один неподходящий подарок не должен мешать остальным
+            failed.append(g["title"] or g["source_gift_id"])
+            print("пропущен:", failed[-1], "-", e)
+            continue
         print("добавлен:", g["title"], f"(моделей: {g['model_count']})" if g["can_upgrade"] else "(без NFT-версии)")
+    if failed:
+        print(f"Не добавлено подарков: {len(failed)}")
 
 
 def models(title):

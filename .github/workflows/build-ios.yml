@@ -1,0 +1,52 @@
+name: Собрать iOS-приложение
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['ios/**', '.github/workflows/build-ios.yml']
+concurrency:
+  group: ios
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  ios:
+    runs-on: xcode-27
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: kit }
+      - name: Проверить настройки сервера
+        run: test -f kit/ios/server.json || { echo "::error::Нет ios/server.json. Сначала запустите server/start.sh и закоммитьте этот файл."; exit 1; }
+      - name: Скачать исходники Telegram-iOS
+        run: |
+          git init -q tg && cd tg
+          git remote add origin https://github.com/TelegramMessenger/Telegram-iOS.git
+          git fetch -q --depth 1 origin 4334a025cfdfcbf10ed5d98d5f07914797e7c19f
+          git checkout -q FETCH_HEAD
+          git submodule update --init --recursive --depth 1 --jobs 4
+      - name: Подключить к своему серверу
+        run: python3 kit/ios/apply.py tg kit/ios/server.json
+      - name: Собрать
+        working-directory: tg
+        run: |
+          xcodebuild -version; df -h /
+          python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
+          python3 -u build-system/Make/Make.py --overrideXcodeVersion build \
+            --configurationPath=build-system/private-configuration.json \
+            --codesigningInformationPath=build-system/fake-codesigning \
+            --configuration=release_arm64 --buildNumber=${{ github.run_number }}
+      - name: Проверить IPA
+        run: |
+          mkdir out && cp tg/bazel-bin/Telegram/Telegram.ipa out/App.ipa
+          unzip -q out/App.ipa -d check
+          app=$(ls -d check/Payload/*.app)
+          /usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" "$app/Info.plist"
+          # Короткие строки Swift встраивает в код, поэтому ищем ключ и длинный адрес IPv6, а не сам IP.
+          key=$(python3 -c 'import json;print(json.load(open("kit/ios/server.json"))["rsa_public_key_pem"].split("\n")[1])')
+          grep -rqaF -- "$key" "$app" || { echo "::error::Ключ сервера не попал в приложение"; exit 1; }
+          for old in MIIBCgKCAQEA6LszBcC1LGzyr992NzE0ieY 2001:67c:4e8:f002::a; do
+            if grep -rqaF -- "$old" "$app"; then echo "::error::В приложении остались данные Telegram: $old"; exit 1; fi
+          done
+      - uses: actions/upload-artifact@v4
+        with: { name: App-ipa, path: out/App.ipa, if-no-files-found: error }

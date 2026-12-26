@@ -1,0 +1,22 @@
+[
+ {
+  "file": "heart.tgs",
+  "title": "Тёплое сердце",
+  "stars": 15
+ },
+ {
+  "file": "star.tgs",
+  "title": "Звезда",
+  "stars": 50
+ },
+ {
+  "file": "gem.tgs",
+  "title": "Кристалл",
+  "stars": 100
+ },
+ {
+  "file": "cup.tgs",
+  "title": "Кубок",
+  "stars": 250
+ }
+]

@@ -1,0 +1,17 @@
+name: Проверить сервер
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: server/start.sh "$(hostname -I | awk '{print $1}')"
+      - name: Загрузить подарки и прочитать данные через админ-панель
+        run: |
+          python3 server/owner.py gifts
+          python3 server/owner.py gifts | grep -c "уже есть" | grep -qx 4
+          python3 server/owner.py users

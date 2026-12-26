@@ -1,0 +1,5 @@
+server/gramsrv/
+__pycache__/
+.DS_Store
+запуск.log
+server/.docker/

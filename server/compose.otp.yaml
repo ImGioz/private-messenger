@@ -1,0 +1,13 @@
+services:
+  otp:
+    image: python:3.13-alpine
+    command: ["python", "-u", "/app/otp.py"]
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    restart: unless-stopped
+    environment:
+      OTP_SECRET: ${TELESRV_OTP_WEBHOOK_SECRET:?}
+    volumes:
+      - ${KIT_SERVER_DIR:?}/otp.py:/app/otp.py:ro
+    networks: [control]

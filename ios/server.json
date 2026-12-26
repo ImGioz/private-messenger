@@ -1,0 +1,6 @@
+{
+  "host": "192.168.0.103",
+  "port": 2398,
+  "app_name": "MyGram",
+  "rsa_public_key_pem": "-----BEGIN RSA PUBLIC KEY-----\nMIIBCgKCAQEAqTP3JDWQhe4iGrs8guSxRH4kKEbkcUaPHmr/7S4Hej+w5v0GjRT/\nVBBSYiUGVy/UvkfWa9yisMRG7g2WILVzKThLiVA4RKd+/YvRLi504fvxmC5UUPCM\nZesYMlyxgp4lGSchJRnzigS57UqKy01U7aSP2uGNbiR5HmfWlQMdypqT9R2hc/tO\nJlU2yCN34q06agofiCzBfzXXmP+l7aC0ggu15UJARBXzN9kzvhX7L/yg1ZYJwkVw\nqtbu5hRdtUAiLTLgVHgBuQaLm6pqvZgg3JPLDEMWN/mEHBWL/IkU1LVlHapRZ60w\nbFAswV6fXPLdcXZrMY4rKh/glisG4XZc/QIDAQAB\n-----END RSA PUBLIC KEY-----\n"
+}
